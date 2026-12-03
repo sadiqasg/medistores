@@ -1,4 +1,4 @@
-# Medina Ledger
+# Medina Stores
 
 Medina Stores Dashboard — Product & System Requirements
 
