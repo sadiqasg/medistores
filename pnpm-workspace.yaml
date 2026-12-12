@@ -1,2 +1,7 @@
 overrides:
   rolldown: "1.2.1"
+permissions:
+  "@tanstack/react-start":
+    skills: [react-start]
+  "@tanstack/router-plugin":
+    skills: true
