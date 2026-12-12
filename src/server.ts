@@ -44,9 +44,41 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
+function healthResponse(ok: boolean, method: string): Response {
+  const status = ok ? 200 : 503;
+  if (method === "HEAD") {
+    return new Response(null, { status, headers: { "cache-control": "no-store" } });
+  }
+  return Response.json({ ok }, { status, headers: { "cache-control": "no-store" } });
+}
+
+async function handleHealthCheck(method: string): Promise<Response> {
+  try {
+    const { supabaseAdmin } = await import("./integrations/supabase/client.server");
+    const { error } = await supabaseAdmin
+      .from("business_settings")
+      .select("id", { head: true, count: "exact" });
+
+    if (error) {
+      console.error("[health] Supabase check failed:", error.message);
+      return healthResponse(false, method);
+    }
+
+    return healthResponse(true, method);
+  } catch (error) {
+    console.error("[health] Unexpected error:", error);
+    return healthResponse(false, method);
+  }
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/health" && (request.method === "GET" || request.method === "HEAD")) {
+        return await handleHealthCheck(request.method);
+      }
+
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);

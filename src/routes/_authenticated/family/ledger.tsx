@@ -363,7 +363,7 @@ function FamilyLedgerPage() {
           <Empty>No shareholders configured.</Empty>
         ) : (
           <div className="overflow-x-auto">
-            <table className="ledger">
+            <table className="ledger [&_th]:px-2.5 [&_td]:px-2.5 [&_th.col-num]:whitespace-normal [&_th]:align-bottom">
               <thead>
                 <tr>
                   <th>Shareholder</th>
@@ -492,45 +492,47 @@ function FamilyLedgerPage() {
         {filteredDistributions.length === 0 ? (
           <Empty>No distributions recorded yet.</Empty>
         ) : (
-          <table className="ledger">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Shareholder</th>
-                <th>Type</th>
-                <th className="col-num">Amount</th>
-                <th>Reference</th>
-                <th>Status</th>
-                <th>Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pageRows.map((d) => (
-                <tr key={d.id} className="transition-colors duration-200 ease-in-out">
-                  <td>{formatDate(d.date)}</td>
-                  <td className="font-medium">{d.ownership_shares?.stakeholder_name ?? "—"}</td>
-                  <td>
-                    <Tag tone={d.distribution_type === "reinvestment" ? "positive" : "steel"}>
-                      {d.distribution_type === "reinvestment" ? "Reinvestment" : "Withdrawal"}
-                    </Tag>
-                  </td>
-                  <td className="col-num">
-                    <Money
-                      value={Number(d.amount ?? 0)}
-                      tone={d.distribution_type === "reinvestment" ? "positive" : "negative"}
-                    />
-                  </td>
-                  <td className="text-muted-foreground">{d.payment_reference || "—"}</td>
-                  <td>
-                    <Tag tone={d.status === "confirmed" ? "positive" : d.status === "sent" ? "steel" : "warning"}>
-                      {d.status}
-                    </Tag>
-                  </td>
-                  <td className="text-muted-foreground">{d.notes || "—"}</td>
+          <div className="overflow-x-auto">
+            <table className="ledger">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Shareholder</th>
+                  <th>Type</th>
+                  <th className="col-num">Amount</th>
+                  <th>Reference</th>
+                  <th>Status</th>
+                  <th>Notes</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {pageRows.map((d) => (
+                  <tr key={d.id} className="transition-colors duration-200 ease-in-out">
+                    <td className="whitespace-nowrap">{formatDate(d.date)}</td>
+                    <td className="font-medium whitespace-nowrap">{d.ownership_shares?.stakeholder_name ?? "—"}</td>
+                    <td>
+                      <Tag tone={d.distribution_type === "reinvestment" ? "positive" : "steel"}>
+                        {d.distribution_type === "reinvestment" ? "Reinvestment" : "Withdrawal"}
+                      </Tag>
+                    </td>
+                    <td className="col-num">
+                      <Money
+                        value={Number(d.amount ?? 0)}
+                        tone={d.distribution_type === "reinvestment" ? "positive" : "negative"}
+                      />
+                    </td>
+                    <td className="text-muted-foreground">{d.payment_reference || "—"}</td>
+                    <td>
+                      <Tag tone={d.status === "confirmed" ? "positive" : d.status === "sent" ? "steel" : "warning"}>
+                        {d.status}
+                      </Tag>
+                    </td>
+                    <td className="text-muted-foreground">{d.notes || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
         {totalPages > 1 ? (
           <div className="flex items-center justify-between border-t border-rule px-4 py-3">
@@ -556,11 +558,11 @@ function FamilyLedgerPage() {
 
 function ThWithTooltip({ label, tip }: { label: string; tip: string }) {
   return (
-    <div className="flex items-center justify-end gap-1">
+    <div className="inline-flex items-center justify-end gap-1 text-right">
       <span>{label}</span>
       <Tooltip>
         <TooltipTrigger asChild>
-          <button type="button" className="text-muted-foreground hover:text-foreground transition-colors">
+          <button type="button" className="shrink-0 text-muted-foreground hover:text-foreground transition-colors">
             <HelpCircle className="h-3 w-3" />
           </button>
         </TooltipTrigger>

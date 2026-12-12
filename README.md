@@ -8,13 +8,13 @@ Product name: Medina Stores Dashboard Business context: Medina Stores is a famil
 
 Primary goal: Replace spreadsheets/manual tracking with a single, secure, real-time system that gives the owner/operator full visibility into stock, sales, profitability, and family profit-sharing — with a clear, auditable record of who has received what.
 
-Tech stack (fixed):
+Tech stack:
 
-Frontend: React + TypeScript + Tailwind CSS (Lovable default)
+Frontend: React 19 + TypeScript + TanStack Start + Tailwind CSS v4
 
 Backend: Supabase (Postgres, Auth, Row-Level Security, Edge Functions, Storage)
 
-Hosting: Lovable-managed hosting, with GitHub sync enabled for version control
+Build / Runtime: Vite + Nitro, managed with `pnpm`
 
 2. Users & Roles
 
@@ -138,7 +138,7 @@ Data export (CSV backups of core tables)
 
 4. Data Model (guidance for Supabase schema)
 
-Core tables (Lovable/Supabase should create these with appropriate foreign keys and RLS):
+Core tables (with appropriate foreign keys and RLS):
 
 profiles — id (uid), full_name, role, linked_stakeholder_id (nullable, links to ownership_shares if this user is a sibling)
 
@@ -236,15 +236,13 @@ Inventory counts stay accurate (no drift) because all stock movements flow throu
 
 Siblings can independently check their own payout history without needing to ask the owner.
 
-10. Build Notes for Lovable
+10. Build & Design Notes
 
-Scaffold the Supabase schema and RLS policies from Section 4 before generating UI screens — get the data model right first.
+Schema and RLS policies from Section 4 should be kept in `supabase/migrations/` and enforced at the database layer.
 
-Build in this order: Auth/roles → Inventory → Sales (depends on Inventory) → Expenses → P&L (depends on Sales + Inventory + Expenses) → Profit Distribution (depends on P&L) → Settings.
+Recommended module order: Auth/roles → Inventory → Sales (depends on Inventory) → Expenses → P&L (depends on Sales + Inventory + Expenses) → Profit Distribution (depends on P&L) → Settings.
 
-Explicitly prompt for RLS policies at each table-creation step; don't assume Lovable will lock down family_viewer access correctly without being told the exact restriction.
-
-Treat this document as the source of truth — paste relevant sections in as you build each module rather than the whole document at once, so Lovable isn't overwhelmed in a single prompt.
+Double-check RLS policies at each table step, especially `family_viewer` restrictions.
 
 Also seed default user for one admin, so I can login and test. 
 
@@ -272,23 +270,24 @@ Layout note: left-align everything except number columns in tables, which should
 
 One thing worth deciding before you lock this in: what's the actual home currency (₦, $, etc.)? It affects number formatting and column widths in the P&L and distribution ledger, so worth setting in Supabase config early rather than hardcoding a symbol.
 
-This project was built with [Lovable](https://lovable.dev).
+## Local Development
 
-## Build with Lovable
-
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/9bfcdcd9-e6b1-474f-a717-daa8ce139f93).
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
-
-## Development
-
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+Requirements: Node.js 22+ and `pnpm`.
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
-npm run dev
+pnpm install
+pnpm approve # if prompted for package approvals
+cp .env.example .env # fill in your Supabase URL and keys
+pnpm dev
+```
+
+### Database Setup (Supabase Cloud, no local Docker required)
+
+Update `project_id` in `supabase/config.toml`, then push migrations and deploy the `manage-users` Edge Function:
+
+```sh
+pnpm dlx supabase login
+pnpm dlx supabase link --project-ref <NEW_PROJECT_REF>
+pnpm dlx supabase db push --remote
+pnpm dlx supabase functions deploy manage-users --no-verify-jwt
 ```

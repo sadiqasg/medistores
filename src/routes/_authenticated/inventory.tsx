@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Search, PackagePlus, ArrowDownUp, Pencil, Box } from "lucide-react";
+import { Plus, Search, PackagePlus, ArrowDownUp, Pencil, Box, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe, useSettings } from "@/hooks/useMe";
@@ -15,6 +15,16 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 export const Route = createFileRoute("/_authenticated/inventory")({
   head: () => ({
@@ -180,7 +190,108 @@ function InventoryPage() {
     queryClient.invalidateQueries({ queryKey: ["products"] });
   };
 
+  // Delete product & movement state
+  const [deleteProductTarget, setDeleteProductTarget] = useState<any | null>(null);
+  const [deleteProductBusy, setDeleteProductBusy] = useState(false);
+  const [deleteProductError, setDeleteProductError] = useState<string | null>(null);
+
+  const [deleteTxnTarget, setDeleteTxnTarget] = useState<any | null>(null);
+  const [deleteTxnBusy, setDeleteTxnBusy] = useState(false);
+  const [deleteTxnError, setDeleteTxnError] = useState<string | null>(null);
+
+  const submitDeleteProduct = async () => {
+    if (!deleteProductTarget) return;
+    setDeleteProductBusy(true);
+    setDeleteProductError(null);
+    try {
+      const { count, error: countErr } = await supabase
+        .from("sale_items")
+        .select("id", { count: "exact", head: true })
+        .eq("product_id", deleteProductTarget.id);
+      if (countErr) throw countErr;
+      if ((count ?? 0) > 0) {
+        throw new Error(
+          `"${deleteProductTarget.name}" has recorded sales and cannot be deleted. Deactivate it instead.`,
+        );
+      }
+
+      const { error: invDelErr } = await supabase
+        .from("inventory_transactions")
+        .delete()
+        .eq("product_id", deleteProductTarget.id);
+      if (invDelErr) throw invDelErr;
+
+      const { error: prodDelErr } = await supabase
+        .from("products")
+        .delete()
+        .eq("id", deleteProductTarget.id);
+      if (prodDelErr) throw prodDelErr;
+
+      toast.success(`${deleteProductTarget.name} deleted`);
+      setDeleteProductTarget(null);
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["inventory_transactions"] });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to delete product";
+      setDeleteProductError(message);
+      toast.error(message);
+    } finally {
+      setDeleteProductBusy(false);
+    }
+  };
+
+  const submitDeleteTxn = async () => {
+    if (!deleteTxnTarget) return;
+    setDeleteTxnBusy(true);
+    setDeleteTxnError(null);
+    try {
+      const qty = Number(deleteTxnTarget.quantity ?? 0);
+      const delta =
+        deleteTxnTarget.type === "stock_in" ||
+        deleteTxnTarget.type === "sale_reversal" ||
+        deleteTxnTarget.type === "adjustment"
+          ? qty
+          : -qty;
+
+      const { data: prod, error: prodErr } = await supabase
+        .from("products")
+        .select("quantity_on_hand")
+        .eq("id", deleteTxnTarget.product_id)
+        .single();
+      if (prodErr) throw prodErr;
+
+      const newQty = Number(prod.quantity_on_hand ?? 0) - delta;
+      if (newQty < 0) {
+        throw new Error("Cannot delete this movement because reversing it would result in negative stock.");
+      }
+
+      const { error: delErr } = await supabase
+        .from("inventory_transactions")
+        .delete()
+        .eq("id", deleteTxnTarget.id);
+      if (delErr) throw delErr;
+
+      const { error: updErr } = await supabase
+        .from("products")
+        .update({ quantity_on_hand: newQty })
+        .eq("id", deleteTxnTarget.product_id);
+      if (updErr) throw updErr;
+
+      toast.success("Stock movement deleted");
+      setDeleteTxnTarget(null);
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["inventory_transactions"] });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to delete stock movement";
+      setDeleteTxnError(message);
+      toast.error(message);
+    } finally {
+      setDeleteTxnBusy(false);
+    }
+  };
+
   const canWrite = role === "admin" || role === "staff";
+  const isAdmin = role === "admin";
 
   // Stock filtering & pagination
   const filteredProducts = useMemo(() => {
@@ -193,12 +304,14 @@ function InventoryPage() {
 
   const [stockPage, setStockPage] = useState(0);
   const stockTotalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
-  const stockRows = filteredProducts.slice(stockPage * PAGE_SIZE, (stockPage + 1) * PAGE_SIZE);
+  const safeStockPage = Math.min(stockPage, stockTotalPages - 1);
+  const stockRows = filteredProducts.slice(safeStockPage * PAGE_SIZE, (safeStockPage + 1) * PAGE_SIZE);
 
   // Transaction history pagination
   const [txPage, setTxPage] = useState(0);
   const txTotalPages = Math.max(1, Math.ceil((transactions.data?.length ?? 0) / PAGE_SIZE));
-  const txRows = (transactions.data ?? []).slice(txPage * PAGE_SIZE, (txPage + 1) * PAGE_SIZE);
+  const safeTxPage = Math.min(txPage, txTotalPages - 1);
+  const txRows = (transactions.data ?? []).slice(safeTxPage * PAGE_SIZE, (safeTxPage + 1) * PAGE_SIZE);
 
   // KPIs
   const totalSkus = (products.data ?? []).length;
@@ -455,7 +568,7 @@ function InventoryPage() {
                   <th className="col-num">Selling price</th>
                   <th className="col-num">Stock value</th>
                   <th>Status</th>
-                  {canWrite ? <th></th> : null}
+                  {(canWrite || isAdmin) ? <th></th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -482,17 +595,34 @@ function InventoryPage() {
                           <Tag tone="steel">Inactive</Tag>
                         )}
                       </td>
-                      {canWrite ? (
+                      {(canWrite || isAdmin) ? (
                         <td>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                            onClick={(e) => { e.stopPropagation(); openEditProduct(p); }}
-                            aria-label={`Edit ${p.name}`}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
+                          <div className="flex items-center justify-end gap-1">
+                            {canWrite ? (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                onClick={(e) => { e.stopPropagation(); openEditProduct(p); }}
+                                aria-label={`Edit ${p.name}`}
+                                title={`Edit ${p.name}`}
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                            ) : null}
+                            {isAdmin ? (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-primary"
+                                onClick={(e) => { e.stopPropagation(); setDeleteProductError(null); setDeleteProductTarget(p); }}
+                                aria-label={`Delete ${p.name}`}
+                                title={`Delete ${p.name}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            ) : null}
+                          </div>
                         </td>
                       ) : null}
                     </tr>
@@ -504,11 +634,11 @@ function InventoryPage() {
           {stockTotalPages > 1 ? (
             <div className="flex items-center justify-between border-t border-rule px-4 py-3">
               <span className="text-xs text-muted-foreground">
-                Page {stockPage + 1} of {stockTotalPages} — {formatNumber(filteredProducts.length)} total
+                Page {safeStockPage + 1} of {stockTotalPages} — {formatNumber(filteredProducts.length)} total
               </span>
               <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={stockPage === 0} onClick={() => setStockPage((p) => p - 1)}>Previous</Button>
-                <Button variant="outline" size="sm" disabled={stockPage >= stockTotalPages - 1} onClick={() => setStockPage((p) => p + 1)}>Next</Button>
+                <Button variant="outline" size="sm" disabled={safeStockPage === 0} onClick={() => setStockPage((p) => Math.max(0, p - 1))}>Previous</Button>
+                <Button variant="outline" size="sm" disabled={safeStockPage >= stockTotalPages - 1} onClick={() => setStockPage((p) => Math.min(stockTotalPages - 1, p + 1))}>Next</Button>
               </div>
             </div>
           ) : null}
@@ -607,6 +737,7 @@ function InventoryPage() {
                   <th className="col-num">Unit cost</th>
                   <th>Supplier</th>
                   <th>Reason</th>
+                  {isAdmin ? <th></th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -635,6 +766,20 @@ function InventoryPage() {
                     <td className="col-num">{t.unit_cost ? <Money value={Number(t.unit_cost)} /> : "—"}</td>
                     <td className="text-muted-foreground">{t.supplier || "—"}</td>
                     <td className="text-muted-foreground">{t.reason || "—"}</td>
+                    {isAdmin ? (
+                      <td>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 text-muted-foreground hover:text-primary"
+                          onClick={() => { setDeleteTxnError(null); setDeleteTxnTarget(t); }}
+                          aria-label="Delete stock movement"
+                          title="Delete stock movement"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
               </tbody>
@@ -643,16 +788,82 @@ function InventoryPage() {
           {txTotalPages > 1 ? (
             <div className="flex items-center justify-between border-t border-rule px-4 py-3">
               <span className="text-xs text-muted-foreground">
-                Page {txPage + 1} of {txTotalPages} — {formatNumber(transactions.data?.length ?? 0)} total
+                Page {safeTxPage + 1} of {txTotalPages} — {formatNumber(transactions.data?.length ?? 0)} total
               </span>
               <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={txPage === 0} onClick={() => setTxPage((p) => p - 1)}>Previous</Button>
-                <Button variant="outline" size="sm" disabled={txPage >= txTotalPages - 1} onClick={() => setTxPage((p) => p + 1)}>Next</Button>
+                <Button variant="outline" size="sm" disabled={safeTxPage === 0} onClick={() => setTxPage((p) => Math.max(0, p - 1))}>Previous</Button>
+                <Button variant="outline" size="sm" disabled={safeTxPage >= txTotalPages - 1} onClick={() => setTxPage((p) => Math.min(txTotalPages - 1, p + 1))}>Next</Button>
               </div>
             </div>
           ) : null}
         </Sheet>
       ) : null}
+
+      {/* Delete product confirmation */}
+      <AlertDialog open={Boolean(deleteProductTarget)} onOpenChange={(v) => { if (!v && !deleteProductBusy) { setDeleteProductTarget(null); setDeleteProductError(null); } }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete product?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete {deleteProductTarget?.name} and its stock movement history. Products with recorded sales cannot be deleted. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <FormError message={deleteProductError} />
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteProductBusy}>Cancel</AlertDialogCancel>
+            {deleteProductError && deleteProductTarget?.is_active ? (
+              <Button
+                variant="outline"
+                disabled={deleteProductBusy}
+                onClick={async () => {
+                  const target = deleteProductTarget;
+                  setDeleteProductTarget(null);
+                  setDeleteProductError(null);
+                  await handleToggleActive(target);
+                }}
+              >
+                Deactivate instead
+              </Button>
+            ) : null}
+            <AlertDialogAction
+              disabled={deleteProductBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                submitDeleteProduct();
+              }}
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
+            >
+              {deleteProductBusy ? "Deleting…" : "Delete permanently"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Delete stock movement confirmation */}
+      <AlertDialog open={Boolean(deleteTxnTarget)} onOpenChange={(v) => { if (!v && !deleteTxnBusy) { setDeleteTxnTarget(null); setDeleteTxnError(null); } }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete stock movement?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete this {deleteTxnTarget ? (TXN_TYPE_LABELS[deleteTxnTarget.type] ?? deleteTxnTarget.type).toLowerCase() : ""} entry ({deleteTxnTarget?.products?.name ?? "product"}, qty {formatNumber(deleteTxnTarget?.quantity)}) and adjust the product's quantity on hand to reverse it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <FormError message={deleteTxnError} />
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteTxnBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleteTxnBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                submitDeleteTxn();
+              }}
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
+            >
+              {deleteTxnBusy ? "Deleting…" : "Delete permanently"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

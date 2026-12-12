@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Search, Ban, UserPlus, Check, ChevronsUpDown } from "lucide-react";
+import { Plus, Search, Ban, Trash2, UserPlus, Check, ChevronsUpDown } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe } from "@/hooks/useMe";
 import { useSales, useProducts, useCustomers } from "@/hooks/useMedinaData";
@@ -14,6 +14,16 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
@@ -77,6 +87,9 @@ function SalesPage() {
   const [voidTarget, setVoidTarget] = useState<{ id: string; ref: string } | null>(null);
   const [voidReason, setVoidReason] = useState("");
   const [voidBusy, setVoidBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const allRows = (sales.data ?? []).filter((s: any) => !s.is_voided);
 
@@ -98,7 +111,8 @@ function SalesPage() {
   // Pagination
   const [page, setPage] = useState(0);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const pageRows = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const safePage = Math.min(page, totalPages - 1);
+  const pageRows = filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
   // KPIs
   const totalDue = allRows.reduce((sum: number, s: any) => sum + Number(s.total_amount ?? 0), 0);
@@ -213,6 +227,7 @@ function SalesPage() {
       toast.success("Sale voided");
       queryClient.invalidateQueries({ queryKey: ["sales"] });
       queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["inventory_transactions"] });
       setVoidTarget(null);
       setVoidReason("");
     } catch (err) {
@@ -222,8 +237,53 @@ function SalesPage() {
     }
   };
 
+  const submitDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      if (!deleteTarget.is_voided) {
+        const { data: items, error: itemsErr } = await supabase
+          .from("sale_items")
+          .select("product_id, quantity, unit_cost")
+          .eq("sale_id", deleteTarget.id);
+        if (itemsErr) throw itemsErr;
+
+        for (const item of items ?? []) {
+          const { error: invErr } = await supabase.from("inventory_transactions").insert({
+            product_id: item.product_id,
+            type: "sale_reversal",
+            quantity: item.quantity,
+            unit_cost: item.unit_cost,
+            reference: deleteTarget.id,
+            reason: "Sale deleted",
+            created_by: me.data?.user?.id ?? null,
+          });
+          if (invErr) throw invErr;
+        }
+      }
+
+      const { error: delErr } = await supabase.from("sales").delete().eq("id", deleteTarget.id);
+      if (delErr) throw delErr;
+
+      toast.success("Sale deleted");
+      setDeleteTarget(null);
+      queryClient.invalidateQueries({ queryKey: ["sales"] });
+      queryClient.invalidateQueries({ queryKey: ["sale_items"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["inventory_transactions"] });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to delete sale";
+      setDeleteError(message);
+      toast.error(message);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   const canRecord = role === "admin" || role === "staff";
   const canVoid = role === "admin";
+  const canDelete = role === "admin" || role === "staff";
 
   return (
     <div className="space-y-6">
@@ -532,7 +592,7 @@ function SalesPage() {
                 <th className="col-num">Total due</th>
                 <th className="col-num">Paid</th>
                 <th className="col-num">Balance</th>
-                {canVoid ? <th></th> : null}
+                {(canVoid || canDelete) ? <th></th> : null}
               </tr>
             </thead>
             <tbody>
@@ -558,16 +618,34 @@ function SalesPage() {
                         tone={balance > 0 ? "negative" : "muted"}
                       />
                     </td>
-                    {canVoid ? (
+                    {(canVoid || canDelete) ? (
                       <td>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-muted-foreground hover:text-primary transition-colors duration-200 ease-in-out"
-                          onClick={() => setVoidTarget({ id: s.id, ref: s.customer_name || s.sale_date })}
-                        >
-                          <Ban className="h-3.5 w-3.5" />
-                        </Button>
+                        <div className="flex items-center justify-end gap-1">
+                          {canVoid ? (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-muted-foreground hover:text-primary transition-colors duration-200 ease-in-out"
+                              onClick={() => setVoidTarget({ id: s.id, ref: s.customer_name || s.sale_date })}
+                              aria-label="Void sale"
+                              title="Void sale"
+                            >
+                              <Ban className="h-3.5 w-3.5" />
+                            </Button>
+                          ) : null}
+                          {canDelete ? (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-muted-foreground hover:text-primary transition-colors duration-200 ease-in-out"
+                              onClick={() => { setDeleteError(null); setDeleteTarget(s); }}
+                              aria-label="Delete sale"
+                              title="Delete sale"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          ) : null}
+                        </div>
                       </td>
                     ) : null}
                   </tr>
@@ -581,13 +659,13 @@ function SalesPage() {
         {totalPages > 1 ? (
           <div className="flex items-center justify-between border-t border-rule px-4 py-3">
             <span className="text-xs text-muted-foreground">
-              Page {page + 1} of {totalPages} — {formatNumber(filtered.length)} total
+              Page {safePage + 1} of {totalPages} — {formatNumber(filtered.length)} total
             </span>
             <div className="flex gap-2">
-              <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
+              <Button variant="outline" size="sm" disabled={safePage === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
                 Previous
               </Button>
-              <Button variant="outline" size="sm" disabled={page >= totalPages - 1} onClick={() => setPage((p) => p + 1)}>
+              <Button variant="outline" size="sm" disabled={safePage >= totalPages - 1} onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}>
                 Next
               </Button>
             </div>
@@ -617,6 +695,32 @@ function SalesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Delete sale confirmation */}
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(v) => { if (!v && !deleteBusy) { setDeleteTarget(null); setDeleteError(null); } }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete sale?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete the sale for {deleteTarget?.customer_name || "Walk-in customer"} on {deleteTarget ? formatDate(deleteTarget.sale_date) : ""} and restore all sold units back to inventory. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <FormError message={deleteError} />
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleteBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                submitDelete();
+              }}
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
+            >
+              {deleteBusy ? "Deleting…" : "Delete permanently"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

@@ -1,13 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Search, UserPlus, Package, PackageCheck, ArrowRightLeft, Wallet } from "lucide-react";
+import { Plus, Search, UserPlus, Package, PackageCheck, ArrowRightLeft, Wallet, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe } from "@/hooks/useMe";
 import { useCustomers, useCustomerTransactions } from "@/hooks/useMedinaData";
 import { PageHeader, Sheet, Empty, Money, Tag, StatCard } from "@/components/ledger";
 import { Field, FormError, AsyncButton, useSubmit, today, exportCsv, ExportButton } from "@/components/medina/shared";
+import { MoneyInput } from "@/components/medina/MoneyInput";
 import { formatDate, formatNumber } from "@/lib/money";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +16,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Sheet as UISheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 
 export const Route = createFileRoute("/_authenticated/customers")({
@@ -74,6 +85,9 @@ function CustomersPage() {
 
   const [addOpen, setAddOpen] = useState(false);
   const [drawerCustomer, setDrawerCustomer] = useState<any | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const canWrite = role === "admin" || role === "staff";
 
@@ -100,7 +114,8 @@ function CustomersPage() {
 
   const [page, setPage] = useState(0);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const pageRows = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const safePage = Math.min(page, totalPages - 1);
+  const pageRows = filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
   const totalInvoiced = (customers.data ?? []).reduce(
     (sum: number, c: any) => sum + Number(c.balance_brought_forward ?? 0),
@@ -133,7 +148,7 @@ function CustomersPage() {
       phone: phone || null,
       address: address || null,
       is_one_time: isOneTime,
-      balance_brought_forward: balanceBF ? Number(balanceBF) : 0,
+      balance_brought_forward: Number(balanceBF) || 0,
       empties_brought_forward: emptiesBF ? Number(emptiesBF) : 0,
       notes: custNotes || null,
     });
@@ -143,6 +158,31 @@ function CustomersPage() {
     resetAddForm();
     setAddOpen(false);
   });
+
+  const handleDeleteCustomer = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      const { error } = await supabase.from("customers").delete().eq("id", deleteTarget.id);
+      if (error) throw error;
+      toast.success(`${deleteTarget.name} deleted`);
+      if (drawerCustomer?.id === deleteTarget.id) {
+        setDrawerCustomer(null);
+      }
+      setDeleteTarget(null);
+      queryClient.invalidateQueries({ queryKey: ["customers"] });
+      queryClient.invalidateQueries({ queryKey: ["customer_transactions"] });
+      queryClient.invalidateQueries({ queryKey: ["customer_transactions_all"] });
+      queryClient.invalidateQueries({ queryKey: ["sales"] });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to delete customer";
+      setDeleteError(message);
+      toast.error(message);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   const handleExport = () => {
     exportCsv(
@@ -181,7 +221,10 @@ function CustomersPage() {
                       </div>
                       <Switch checked={isOneTime} onCheckedChange={setIsOneTime} />
                     </div>
-                    <Field label="Name" hint={isOneTime ? "Optional — defaults to 'Walk-in Customer'" : undefined}>
+                    <Field
+                      label="Name"
+                      {...(isOneTime ? { hint: "Optional — defaults to 'Walk-in Customer'" } : {})}
+                    >
                       <Input
                         value={name}
                         onChange={(e) => setName(e.target.value)}
@@ -199,7 +242,7 @@ function CustomersPage() {
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <Field label="Balance brought forward" hint="Outstanding debt from legacy Excel">
-                        <Input type="number" step="0.01" value={balanceBF} onChange={(e) => setBalanceBF(e.target.value)} placeholder="0.00" className="num" />
+                        <MoneyInput value={balanceBF} onValueChange={setBalanceBF} allowNegative placeholder="0.00" className="num" />
                       </Field>
                       <Field label="Empties brought forward" hint="Crates held from legacy Excel">
                         <Input type="number" value={emptiesBF} onChange={(e) => setEmptiesBF(e.target.value)} placeholder="0" className="num" />
@@ -267,8 +310,8 @@ function CustomersPage() {
               <tr>
                 <th>Name</th>
                 <th>Phone</th>
-                <th className="col-num">Balance BF</th>
-                <th className="col-num">Empties BF</th>
+                <th>Balance BF</th>
+                <th>Empties BF</th>
                 <th>Status</th>
                 <th></th>
               </tr>
@@ -285,13 +328,31 @@ function CustomersPage() {
                     {c.is_one_time ? <Tag tone="steel"> One-time</Tag> : null}
                   </td>
                   <td className="text-muted-foreground">{c.phone || "—"}</td>
-                  <td className="col-num"><Money value={Number(c.balance_brought_forward ?? 0)} tone="muted" /></td>
-                  <td className="col-num text-muted-foreground">{formatNumber(c.empties_brought_forward)}</td>
+                  <td className="num"><Money value={Number(c.balance_brought_forward ?? 0)} tone="muted" /></td>
+                  <td className="num text-muted-foreground">{formatNumber(c.empties_brought_forward)}</td>
                   <td>{c.is_active ? <Tag tone="positive">Active</Tag> : <Tag tone="warning">Inactive</Tag>}</td>
                   <td>
-                    <Button variant="ghost" size="sm" className="text-muted-foreground">
-                      View ledger
-                    </Button>
+                    <div className="flex items-center justify-end gap-1">
+                      <Button variant="ghost" size="sm" className="text-muted-foreground">
+                        View ledger
+                      </Button>
+                      {canWrite ? (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 text-muted-foreground hover:text-primary"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteError(null);
+                            setDeleteTarget(c);
+                          }}
+                          aria-label={`Delete ${c.name}`}
+                          title={`Delete ${c.name}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      ) : null}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -301,11 +362,11 @@ function CustomersPage() {
         {totalPages > 1 ? (
           <div className="flex items-center justify-between border-t border-rule px-4 py-3">
             <span className="text-xs text-muted-foreground">
-              Page {page + 1} of {totalPages} — {formatNumber(filtered.length)} total
+              Page {safePage + 1} of {totalPages} — {formatNumber(filtered.length)} total
             </span>
             <div className="flex gap-2">
-              <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Previous</Button>
-              <Button variant="outline" size="sm" disabled={page >= totalPages - 1} onClick={() => setPage((p) => p + 1)}>Next</Button>
+              <Button variant="outline" size="sm" disabled={safePage === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>Previous</Button>
+              <Button variant="outline" size="sm" disabled={safePage >= totalPages - 1} onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}>Next</Button>
             </div>
           </div>
         ) : null}
@@ -315,8 +376,35 @@ function CustomersPage() {
       <CustomerDrawer
         customer={drawerCustomer}
         onClose={() => setDrawerCustomer(null)}
+        onDeleteCustomer={(c) => { setDeleteError(null); setDeleteTarget(c); }}
         canWrite={canWrite}
       />
+
+      {/* Delete customer confirmation */}
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(v) => { if (!v && !deleteBusy) { setDeleteTarget(null); setDeleteError(null); } }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete customer?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete {deleteTarget?.name} and all of their customer ledger transactions. Any past sales will remain in the sales book without a linked customer. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <FormError message={deleteError} />
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleteBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                handleDeleteCustomer();
+              }}
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
+            >
+              {deleteBusy ? "Deleting…" : "Delete permanently"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -324,10 +412,12 @@ function CustomersPage() {
 function CustomerDrawer({
   customer,
   onClose,
+  onDeleteCustomer,
   canWrite,
 }: {
   customer: any | null;
   onClose: () => void;
+  onDeleteCustomer: (customer: any) => void;
   canWrite: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -342,6 +432,9 @@ function CustomerDrawer({
   const [txnCratesReturned, setTxnCratesReturned] = useState("");
   const [txnDesc, setTxnDesc] = useState("");
   const [txnRef, setTxnRef] = useState("");
+  const [deleteTxnTarget, setDeleteTxnTarget] = useState<any | null>(null);
+  const [deleteTxnBusy, setDeleteTxnBusy] = useState(false);
+  const [deleteTxnError, setDeleteTxnError] = useState<string | null>(null);
 
   const open = Boolean(customer);
 
@@ -367,15 +460,15 @@ function CustomerDrawer({
       transaction_date: txnDate,
       type: txnType,
       description: txnDesc || null,
-      amount: txnAmount ? Number(txnAmount) : 0,
-      amount_paid: txnPaid ? Number(txnPaid) : 0,
+      amount: Number(txnAmount) || 0,
+      amount_paid: Number(txnPaid) || 0,
       crates_delivered: txnCratesOut ? Number(txnCratesOut) : 0,
       crates_returned: txnCratesReturned ? Number(txnCratesReturned) : 0,
       reference: txnRef || null,
     };
     if (txnType === "payment") {
       payload.amount = 0;
-      payload.amount_paid = txnPaid ? Number(txnPaid) : 0;
+      payload.amount_paid = Number(txnPaid) || 0;
     }
     if (txnType === "crate_out") {
       payload.amount = 0; payload.amount_paid = 0;
@@ -394,6 +487,26 @@ function CustomerDrawer({
     resetTxnForm();
     setTxnOpen(false);
   });
+
+  const handleDeleteTxn = async () => {
+    if (!customer || !deleteTxnTarget) return;
+    setDeleteTxnBusy(true);
+    setDeleteTxnError(null);
+    try {
+      const { error } = await supabase.from("customer_transactions").delete().eq("id", deleteTxnTarget.id);
+      if (error) throw error;
+      toast.success("Transaction deleted");
+      setDeleteTxnTarget(null);
+      queryClient.invalidateQueries({ queryKey: ["customer_transactions", customer.id] });
+      queryClient.invalidateQueries({ queryKey: ["customer_transactions_all"] });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to delete transaction";
+      setDeleteTxnError(message);
+      toast.error(message);
+    } finally {
+      setDeleteTxnBusy(false);
+    }
+  };
 
   const handleExportTxns = () => {
     if (!customer) return;
@@ -491,17 +604,29 @@ function CustomerDrawer({
                       {(txnType === "supply" || txnType === "adjustment") ? (
                         <div className="grid gap-3 sm:grid-cols-2">
                           <Field label="Supply amount">
-                            <Input type="number" step="0.01" value={txnAmount} onChange={(e) => setTxnAmount(e.target.value)} placeholder="0.00" className="num" />
+                            <MoneyInput
+                              value={txnAmount}
+                              onValueChange={setTxnAmount}
+                              allowNegative={txnType === "adjustment"}
+                              placeholder="0.00"
+                              className="num"
+                            />
                           </Field>
                           <Field label="Amount paid">
-                            <Input type="number" step="0.01" value={txnPaid} onChange={(e) => setTxnPaid(e.target.value)} placeholder="0.00" className="num" />
+                            <MoneyInput
+                              value={txnPaid}
+                              onValueChange={setTxnPaid}
+                              allowNegative={txnType === "adjustment"}
+                              placeholder="0.00"
+                              className="num"
+                            />
                           </Field>
                         </div>
                       ) : null}
 
                       {txnType === "payment" ? (
                         <Field label="Payment received">
-                          <Input type="number" step="0.01" value={txnPaid} onChange={(e) => setTxnPaid(e.target.value)} placeholder="0.00" className="num" />
+                          <MoneyInput value={txnPaid} onValueChange={setTxnPaid} placeholder="0.00" className="num" />
                         </Field>
                       ) : null}
 
@@ -535,6 +660,16 @@ function CustomerDrawer({
                 </Dialog>
               ) : null}
               <Button variant="outline" size="sm" onClick={handleExportTxns}>Export ledger</Button>
+              {canWrite ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="ml-auto text-muted-foreground hover:text-primary"
+                  onClick={() => onDeleteCustomer(customer)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete customer
+                </Button>
+              ) : null}
             </div>
 
             {/* Transaction timeline */}
@@ -549,23 +684,25 @@ function CustomerDrawer({
                       <th>Date</th>
                       <th>Type</th>
                       <th>Description</th>
-                      <th className="col-num">Amount</th>
-                      <th className="col-num">Paid</th>
-                      <th className="col-num">Balance</th>
-                      <th className="col-num">Out</th>
-                      <th className="col-num">Ret</th>
-                      <th className="col-num">Crates</th>
+                      <th>Amount</th>
+                      <th>Paid</th>
+                      <th>Balance</th>
+                      <th>Out</th>
+                      <th>Ret</th>
+                      <th>Crates</th>
+                      {canWrite ? <th></th> : null}
                     </tr>
                   </thead>
                   <tbody>
                     <tr className="border-b-2 border-rule bg-sidebar-accent/10">
                       <td colSpan={3} className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Brought forward</td>
-                      <td className="col-num"></td>
-                      <td className="col-num"></td>
-                      <td className="col-num num font-medium"><Money value={runningBalance} tone="muted" /></td>
-                      <td className="col-num"></td>
-                      <td className="col-num"></td>
-                      <td className="col-num num font-medium">{formatNumber(runningCrates)}</td>
+                      <td></td>
+                      <td></td>
+                      <td className="num font-medium"><Money value={runningBalance} tone="muted" /></td>
+                      <td></td>
+                      <td></td>
+                      <td className="num font-medium">{formatNumber(runningCrates)}</td>
+                      {canWrite ? <td></td> : null}
                     </tr>
                     {sortedTxns.map((t: any) => {
                       runningBalance += Number(t.amount ?? 0) - Number(t.amount_paid ?? 0);
@@ -587,12 +724,26 @@ function CustomerDrawer({
                             </Tag>
                           </td>
                           <td className="text-muted-foreground">{t.description || "—"}</td>
-                          <td className="col-num">{Number(t.amount) ? <Money value={Number(t.amount)} /> : "—"}</td>
-                          <td className="col-num">{Number(t.amount_paid) ? <Money value={Number(t.amount_paid)} tone="positive" /> : "—"}</td>
-                          <td className="col-num num font-medium"><Money value={runningBalance} tone={runningBalance > 0 ? "negative" : runningBalance < 0 ? "positive" : "muted"} /></td>
-                          <td className="col-num">{t.crates_delivered ? formatNumber(t.crates_delivered) : "—"}</td>
-                          <td className="col-num">{t.crates_returned ? formatNumber(t.crates_returned) : "—"}</td>
-                          <td className="col-num num font-medium">{formatNumber(runningCrates)}</td>
+                          <td className="num">{Number(t.amount) ? <Money value={Number(t.amount)} /> : "—"}</td>
+                          <td className="num">{Number(t.amount_paid) ? <Money value={Number(t.amount_paid)} tone="positive" /> : "—"}</td>
+                          <td className="num font-medium"><Money value={runningBalance} tone={runningBalance > 0 ? "negative" : runningBalance < 0 ? "positive" : "muted"} /></td>
+                          <td className="num">{t.crates_delivered ? formatNumber(t.crates_delivered) : "—"}</td>
+                          <td className="num">{t.crates_returned ? formatNumber(t.crates_returned) : "—"}</td>
+                          <td className="num font-medium">{formatNumber(runningCrates)}</td>
+                          {canWrite ? (
+                            <td>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-primary"
+                                onClick={() => { setDeleteTxnError(null); setDeleteTxnTarget(t); }}
+                                aria-label="Delete transaction"
+                                title="Delete transaction"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </td>
+                          ) : null}
                         </tr>
                       );
                     })}
@@ -600,6 +751,30 @@ function CustomerDrawer({
                 </table>
               )}
             </div>
+            <AlertDialog open={Boolean(deleteTxnTarget)} onOpenChange={(v) => { if (!v && !deleteTxnBusy) { setDeleteTxnTarget(null); setDeleteTxnError(null); } }}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete ledger transaction?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This will permanently remove this {deleteTxnTarget ? (TXN_TYPE_LABELS[deleteTxnTarget.type] ?? deleteTxnTarget.type).toLowerCase() : ""} entry from {customer.name}'s ledger and recalculate running balances. This cannot be undone.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <FormError message={deleteTxnError} />
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={deleteTxnBusy}>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    disabled={deleteTxnBusy}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleDeleteTxn();
+                    }}
+                    className="bg-primary text-primary-foreground hover:bg-primary/90"
+                  >
+                    {deleteTxnBusy ? "Deleting…" : "Delete permanently"}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </>
         ) : null}
       </SheetContent>

@@ -28,16 +28,13 @@ const ADMIN_NAV: NavGroup[] = [
     heading: "Finance",
     items: [
       { to: "/expenses", label: "Expenses" },
-      { to: "/profit-loss", label: "Profit & Loss" },
       { to: "/rebates", label: "Rebates" },
+      { to: "/reports/financials", label: "Financials" },
     ],
   },
   {
-    heading: "Family & Reports",
-    items: [
-      { to: "/family/ledger", label: "Family Ledger" },
-      { to: "/reports/financials", label: "Financials" },
-    ],
+    heading: "Family",
+    items: [{ to: "/family/ledger", label: "Family Ledger" }],
   },
   {
     heading: "System",
@@ -102,7 +99,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   const roleLabel =
-    me?.role === "admin" ? "Owner ledger" : me?.role === "staff" ? "Operations" : "Family view";
+    me?.role === "admin" ? "Admin ledger" : me?.role === "staff" ? "Operations" : "Family view";
 
   return (
     <div className="min-h-screen md:flex">
@@ -162,8 +159,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
       </aside>
 
-      <main className="flex-1 px-4 py-6 md:px-8 md:py-8">
-        <div className="mx-auto max-w-6xl">{children}</div>
+      <main className="min-w-0 flex-1 px-4 py-6 md:px-8 md:py-8">
+        <div className="mx-auto max-w-6xl min-w-0">{children}</div>
       </main>
     </div>
   );

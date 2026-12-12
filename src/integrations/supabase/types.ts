@@ -10,7 +10,7 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.5"
+    PostgrestVersion: "14.17"
   }
   public: {
     Tables: {
@@ -25,6 +25,7 @@ export type Database = {
           record_id: string | null
           table_name: string
         }
+        ComputedFields: never
         Insert: {
           action: string
           changed_at?: string
@@ -56,9 +57,12 @@ export type Database = {
           expense_categories: string[]
           id: boolean
           logo_url: string | null
+          opening_cash_at_hand: number
+          opening_cash_in_bank: number
           shared_visibility: boolean
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           business_name?: string
           categories?: string[]
@@ -67,6 +71,8 @@ export type Database = {
           expense_categories?: string[]
           id?: boolean
           logo_url?: string | null
+          opening_cash_at_hand?: number
+          opening_cash_in_bank?: number
           shared_visibility?: boolean
           updated_at?: string
         }
@@ -78,7 +84,103 @@ export type Database = {
           expense_categories?: string[]
           id?: boolean
           logo_url?: string | null
+          opening_cash_at_hand?: number
+          opening_cash_in_bank?: number
           shared_visibility?: boolean
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      customer_transactions: {
+        Row: {
+          amount: number
+          amount_paid: number
+          crates_delivered: number
+          crates_returned: number
+          created_at: string
+          customer_id: string
+          description: string | null
+          id: string
+          reference: string | null
+          transaction_date: string
+          type: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount?: number
+          amount_paid?: number
+          crates_delivered?: number
+          crates_returned?: number
+          created_at?: string
+          customer_id: string
+          description?: string | null
+          id?: string
+          reference?: string | null
+          transaction_date?: string
+          type: string
+        }
+        Update: {
+          amount?: number
+          amount_paid?: number
+          crates_delivered?: number
+          crates_returned?: number
+          created_at?: string
+          customer_id?: string
+          description?: string | null
+          id?: string
+          reference?: string | null
+          transaction_date?: string
+          type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "customer_transactions_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      customers: {
+        Row: {
+          address: string | null
+          balance_brought_forward: number
+          created_at: string
+          empties_brought_forward: number
+          id: string
+          is_active: boolean
+          is_one_time: boolean
+          name: string
+          notes: string | null
+          phone: string | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          address?: string | null
+          balance_brought_forward?: number
+          created_at?: string
+          empties_brought_forward?: number
+          id?: string
+          is_active?: boolean
+          is_one_time?: boolean
+          name?: string
+          notes?: string | null
+          phone?: string | null
+          updated_at?: string
+        }
+        Update: {
+          address?: string | null
+          balance_brought_forward?: number
+          created_at?: string
+          empties_brought_forward?: number
+          id?: string
+          is_active?: boolean
+          is_one_time?: boolean
+          name?: string
+          notes?: string | null
+          phone?: string | null
           updated_at?: string
         }
         Relationships: []
@@ -95,6 +197,7 @@ export type Database = {
           receipt_url: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           category: string
@@ -132,6 +235,7 @@ export type Database = {
           type: Database["public"]["Enums"]["inv_txn_type"]
           unit_cost: number | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by?: string | null
@@ -168,6 +272,7 @@ export type Database = {
       }
       ownership_shares: {
         Row: {
+          capital_contribution: number
           created_at: string
           effective_from: string
           effective_to: string | null
@@ -176,7 +281,9 @@ export type Database = {
           stakeholder_name: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
+          capital_contribution?: number
           created_at?: string
           effective_from?: string
           effective_to?: string | null
@@ -186,6 +293,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          capital_contribution?: number
           created_at?: string
           effective_from?: string
           effective_to?: string | null
@@ -211,6 +319,7 @@ export type Database = {
           unit_type: Database["public"]["Enums"]["unit_type"]
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           category?: string
           cost_price?: number
@@ -250,6 +359,7 @@ export type Database = {
           linked_stakeholder_id: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email?: string | null
@@ -282,6 +392,7 @@ export type Database = {
           created_at: string
           created_by: string | null
           date: string
+          distribution_type: string
           id: string
           notes: string | null
           payment_reference: string | null
@@ -290,11 +401,13 @@ export type Database = {
           status: Database["public"]["Enums"]["distribution_status"]
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           created_at?: string
           created_by?: string | null
           date?: string
+          distribution_type?: string
           id?: string
           notes?: string | null
           payment_reference?: string | null
@@ -308,6 +421,7 @@ export type Database = {
           created_at?: string
           created_by?: string | null
           date?: string
+          distribution_type?: string
           id?: string
           notes?: string | null
           payment_reference?: string | null
@@ -326,6 +440,46 @@ export type Database = {
           },
         ]
       }
+      rebates: {
+        Row: {
+          amount: number
+          created_at: string
+          created_by: string | null
+          id: string
+          notes: string | null
+          rebate_month: string
+          rebate_type: Database["public"]["Enums"]["rebate_type"]
+          reference: string | null
+          status: Database["public"]["Enums"]["rebate_status"]
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount?: number
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          notes?: string | null
+          rebate_month: string
+          rebate_type?: Database["public"]["Enums"]["rebate_type"]
+          reference?: string | null
+          status?: Database["public"]["Enums"]["rebate_status"]
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          notes?: string | null
+          rebate_month?: string
+          rebate_type?: Database["public"]["Enums"]["rebate_type"]
+          reference?: string | null
+          status?: Database["public"]["Enums"]["rebate_status"]
+          updated_at?: string
+        }
+        Relationships: []
+      }
       sale_items: {
         Row: {
           created_at: string
@@ -337,6 +491,7 @@ export type Database = {
           unit_cost: number
           unit_price: number
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -379,6 +534,7 @@ export type Database = {
           amount_paid: number
           created_at: string
           created_by: string | null
+          customer_id: string | null
           customer_name: string | null
           id: string
           is_voided: boolean
@@ -391,10 +547,12 @@ export type Database = {
           updated_at: string
           void_reason: string | null
         }
+        ComputedFields: never
         Insert: {
           amount_paid?: number
           created_at?: string
           created_by?: string | null
+          customer_id?: string | null
           customer_name?: string | null
           id?: string
           is_voided?: boolean
@@ -411,6 +569,7 @@ export type Database = {
           amount_paid?: number
           created_at?: string
           created_by?: string | null
+          customer_id?: string | null
           customer_name?: string | null
           id?: string
           is_voided?: boolean
@@ -423,46 +582,15 @@ export type Database = {
           updated_at?: string
           void_reason?: string | null
         }
-        Relationships: []
-      }
-      rebates: {
-        Row: {
-          amount: number
-          created_at: string
-          created_by: string | null
-          id: string
-          notes: string | null
-          rebate_month: string
-          rebate_type: Database["public"]["Enums"]["rebate_type"]
-          reference: string | null
-          status: Database["public"]["Enums"]["rebate_status"]
-          updated_at: string
-        }
-        Insert: {
-          amount: number
-          created_at?: string
-          created_by?: string | null
-          id?: string
-          notes?: string | null
-          rebate_month: string
-          rebate_type?: Database["public"]["Enums"]["rebate_type"]
-          reference?: string | null
-          status?: Database["public"]["Enums"]["rebate_status"]
-          updated_at?: string
-        }
-        Update: {
-          amount?: number
-          created_at?: string
-          created_by?: string | null
-          id?: string
-          notes?: string | null
-          rebate_month?: string
-          rebate_type?: Database["public"]["Enums"]["rebate_type"]
-          reference?: string | null
-          status?: Database["public"]["Enums"]["rebate_status"]
-          updated_at?: string
-        }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "sales_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       user_roles: {
         Row: {
@@ -471,6 +599,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -490,9 +619,14 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      increment_capital_contribution: {
+        Args: { p_amount: number; p_shareholder_id: string }
+        Returns: undefined
+      }
       record_sale: {
         Args: {
           p_amount_paid: number
+          p_customer_id?: string
           p_customer_name: string
           p_items: Json
           p_notes: string
