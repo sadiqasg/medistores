@@ -1,6 +1,7 @@
 import { createFileRoute, Outlet, redirect, useRouterState } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
 import { AppShell } from "@/components/AppShell";
+import { DefaultPasswordPrompt } from "@/components/DefaultPasswordPrompt";
 
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
@@ -17,6 +18,7 @@ function AuthenticatedLayout() {
 
   return (
     <AppShell>
+      <DefaultPasswordPrompt />
       <div key={routeKey} className="page-enter">
         <Outlet />
       </div>

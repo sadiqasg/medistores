@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2, ShieldCheck, UserCog, Eye, EyeOff, Loader2, KeyRound } from "lucide-react";
+import { Plus, Trash2, ShieldCheck, UserCog, Eye, EyeOff, Loader2, KeyRound, Pencil } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe, useSettings } from "@/hooks/useMe";
 import { PageHeader, Sheet, Empty, Tag } from "@/components/ledger";
@@ -35,7 +35,44 @@ type TeamMember = {
   full_name: string;
   role: string;
   created_at: string;
+  must_change_password?: boolean;
 };
+
+const DEFAULT_PASSWORDS: Record<string, string> = {
+  admin: "MStore123",
+  staff: "MStore456",
+  family_viewer: "MStore789",
+};
+
+async function callManageUsers(body: Record<string, unknown>) {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error("Not authenticated");
+
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${session.access_token}`,
+  };
+
+  let res = await fetch("/api/manage-users", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+
+  if (res.status === 404 || res.status === 503) {
+    res = await fetch(`${import.meta.env["VITE_SUPABASE_URL"]}/functions/v1/manage-users`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+  }
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as { error?: string }).error ?? "Request failed");
+  }
+  return res.json();
+}
 
 const ROLE_LABELS: Record<string, string> = {
   admin: "Admin",
@@ -221,6 +258,7 @@ function BusinessProfile({ isAdmin }: { isAdmin: boolean }) {
 
 function MyAccount() {
   const me = useMe();
+  const queryClient = useQueryClient();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -232,20 +270,13 @@ function MyAccount() {
     if (newPassword.length < 6) throw new Error("New password must be at least 6 characters");
     if (newPassword !== confirmPassword) throw new Error("New passwords do not match");
 
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) throw new Error("Not authenticated");
-    const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/manage-users`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.access_token}`,
-      },
-      body: JSON.stringify({ action: "change_password", current_password: currentPassword, new_password: newPassword }),
+    await callManageUsers({
+      action: "change_password",
+      current_password: currentPassword,
+      new_password: newPassword,
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error ?? "Failed to change password");
-    }
+    await supabase.auth.refreshSession();
+    queryClient.invalidateQueries({ queryKey: ["me"] });
     toast.success("Password changed successfully");
     setCurrentPassword("");
     setNewPassword("");
@@ -348,21 +379,7 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
   const loadMembers = async () => {
     setLoading(true); setLoadError(null);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) throw new Error("Not authenticated");
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/manage-users`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({ action: "list" }),
-      });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error ?? "Failed to load team members");
-      }
-      const data = await res.json();
+      const data = await callManageUsers({ action: "list" });
       setMembers(data.users ?? []);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Failed to load team members");
@@ -371,15 +388,26 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
-  // Load on mount
-  const [loaded, setLoaded] = useState(false);
-  if (!loaded) { setLoaded(true); loadMembers(); }
+  useEffect(() => {
+    if (me.isLoading) return;
+    if (!isAdmin) {
+      setLoading(false);
+      return;
+    }
+    void loadMembers();
+  }, [isAdmin, me.isLoading]);
 
   const [addOpen, setAddOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
-  const [invitePassword, setInvitePassword] = useState("");
-  const [inviteName, setInviteName] = useState("");
   const [inviteRole, setInviteRole] = useState("staff");
+  const [invitePassword, setInvitePassword] = useState(DEFAULT_PASSWORDS["staff"]);
+  const [showInvitePw, setShowInvitePw] = useState(false);
+  const [inviteName, setInviteName] = useState("");
+
+  const [editTarget, setEditTarget] = useState<TeamMember | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editRole, setEditRole] = useState("staff");
 
   const [editingRole, setEditingRole] = useState<string | null>(null);
   const [newRole, setNewRole] = useState("");
@@ -390,36 +418,51 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const callApi = async (body: Record<string, unknown>) => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) throw new Error("Not authenticated");
-    const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/manage-users`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.access_token}`,
-      },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error ?? "Request failed");
-    }
-    return res.json();
-  };
+  const adminCount = members.filter((m) => m.role === "admin").length;
 
   const submitInvite = useSubmit(async () => {
-    if (!inviteEmail.trim() || !invitePassword.trim()) throw new Error("Email and password are required");
-    await callApi({
+    if (!inviteEmail.trim()) throw new Error("Email is required");
+    const defaultForRole = DEFAULT_PASSWORDS[inviteRole] ?? "MStore789";
+    const passwordToUse = invitePassword.trim() || defaultForRole;
+    if (passwordToUse.length < 6) throw new Error("Password must be at least 6 characters");
+
+    await callManageUsers({
       action: "create",
       email: inviteEmail.trim(),
-      password: invitePassword,
+      password: passwordToUse,
       full_name: inviteName.trim() || null,
       role: inviteRole,
     });
-    toast.success(`${inviteEmail} added as ${ROLE_LABELS[inviteRole]}`);
-    setInviteEmail(""); setInvitePassword(""); setInviteName(""); setInviteRole("staff");
+    toast.success(`${inviteEmail.trim()} added as ${ROLE_LABELS[inviteRole]} (default password: ${passwordToUse})`);
+    setInviteEmail("");
+    setInviteRole("staff");
+    setInvitePassword(DEFAULT_PASSWORDS["staff"]);
+    setShowInvitePw(false);
+    setInviteName("");
     setAddOpen(false);
+    await loadMembers();
+    queryClient.invalidateQueries({ queryKey: ["me"] });
+  });
+
+  const submitEdit = useSubmit(async () => {
+    if (!editTarget) return;
+    if (!editEmail.trim()) throw new Error("Email is required");
+
+    const isTargetSelf = editTarget.id === me.data?.user?.id;
+    const isLastAdmin = editTarget.role === "admin" && adminCount <= 1;
+    if ((isTargetSelf || isLastAdmin) && editRole !== "admin" && editTarget.role === "admin") {
+      throw new Error("At least one admin is required at all times");
+    }
+
+    await callManageUsers({
+      action: "update",
+      user_id: editTarget.id,
+      full_name: editName.trim(),
+      email: editEmail.trim(),
+      role: editRole,
+    });
+    toast.success("Team member updated");
+    setEditTarget(null);
     await loadMembers();
     queryClient.invalidateQueries({ queryKey: ["me"] });
   });
@@ -427,7 +470,7 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
   const handleChangeRole = async (userId: string, role: string) => {
     setBusy(true); setActionError(null);
     try {
-      await callApi({ action: "update_role", user_id: userId, role });
+      await callManageUsers({ action: "update_role", user_id: userId, role });
       toast.success("Role updated");
       setEditingRole(null);
       await loadMembers();
@@ -443,7 +486,7 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
     if (!deleteTarget) return;
     setBusy(true); setActionError(null);
     try {
-      await callApi({ action: "delete", user_id: deleteTarget.id });
+      await callManageUsers({ action: "delete", user_id: deleteTarget.id });
       toast.success(`${deleteTarget.email} removed`);
       setDeleteTarget(null);
       await loadMembers();
@@ -463,7 +506,7 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
     }
     setBusy(true); setActionError(null);
     try {
-      await callApi({ action: "admin_reset_password", user_id: resetTarget.id, new_password: resetPassword });
+      await callManageUsers({ action: "admin_reset_password", user_id: resetTarget.id, new_password: resetPassword });
       toast.success(`Password reset for ${resetTarget.email}`);
       setResetTarget(null);
       setResetPassword("");
@@ -475,8 +518,11 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
-  if (loading) {
+  if (loading || me.isLoading) {
     return <div className="py-10 text-center text-sm text-muted-foreground">Loading team members…</div>;
+  }
+  if (!isAdmin) {
+    return <div className="py-10 text-center text-sm text-muted-foreground">Only admins can view and manage team members.</div>;
   }
   if (loadError) {
     return <div className="py-10 text-center text-sm text-primary">{loadError}</div>;
@@ -487,7 +533,19 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
       <Sheet
         title={`Team members — ${members.length} active`}
         action={isAdmin ? (
-          <Dialog open={addOpen} onOpenChange={(v) => { setAddOpen(v); if (!v) { setInviteEmail(""); setInvitePassword(""); setInviteName(""); setInviteRole("staff"); } }}>
+          <Dialog
+            open={addOpen}
+            onOpenChange={(v) => {
+              setAddOpen(v);
+              if (!v) {
+                setInviteEmail("");
+                setInviteRole("staff");
+                setInvitePassword(DEFAULT_PASSWORDS["staff"]);
+                setShowInvitePw(false);
+                setInviteName("");
+              }
+            }}
+          >
             <DialogTrigger asChild>
               <Button size="sm"><Plus /> Add member</Button>
             </DialogTrigger>
@@ -502,11 +560,17 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
                 <Field label="Email address">
                   <Input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required placeholder="jane@example.com" />
                 </Field>
-                <Field label="Temporary password">
-                  <Input type="password" value={invitePassword} onChange={(e) => setInvitePassword(e.target.value)} required placeholder="••••••••" />
-                </Field>
                 <Field label="Role">
-                  <Select value={inviteRole} onValueChange={setInviteRole}>
+                  <Select
+                    value={inviteRole}
+                    onValueChange={(nextRole) => {
+                      const isUsingDefault = Object.values(DEFAULT_PASSWORDS).includes(invitePassword.trim()) || !invitePassword.trim();
+                      setInviteRole(nextRole);
+                      if (isUsingDefault) {
+                        setInvitePassword(DEFAULT_PASSWORDS[nextRole] ?? "MStore789");
+                      }
+                    }}
+                  >
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="admin">Admin — full access</SelectItem>
@@ -514,6 +578,29 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
                       <SelectItem value="family_viewer">Family viewer — dashboard & payouts only</SelectItem>
                     </SelectContent>
                   </Select>
+                </Field>
+                <Field
+                  label="Default password"
+                  hint={`Default for ${ROLE_LABELS[inviteRole] ?? inviteRole}: "${DEFAULT_PASSWORDS[inviteRole] ?? "MStore789"}". They will be prompted to change it on login.`}
+                >
+                  <div className="relative">
+                    <Input
+                      type={showInvitePw ? "text" : "password"}
+                      value={invitePassword}
+                      onChange={(e) => setInvitePassword(e.target.value)}
+                      required
+                      placeholder={DEFAULT_PASSWORDS[inviteRole] ?? "MStore789"}
+                      className="pr-10"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowInvitePw((v) => !v)}
+                      className="absolute right-3 top-2.5 text-muted-foreground transition-colors duration-200 hover:text-foreground"
+                      aria-label={showInvitePw ? "Hide password" : "Show password"}
+                    >
+                      {showInvitePw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </Field>
                 <FormError message={submitInvite.error} />
                 <div className="flex justify-end pt-2">
@@ -541,6 +628,9 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
               {members.map((m) => {
                 const Icon = ROLE_ICONS[m.role] ?? Eye;
                 const isSelf = m.id === me.data?.user?.id;
+                const isLastAdmin = m.role === "admin" && adminCount <= 1;
+                const canChangeRole = isAdmin && !isSelf && !isLastAdmin;
+                const canDelete = isAdmin && !isSelf && !isLastAdmin;
                 return (
                   <tr key={m.id} className="transition-colors duration-200 ease-in-out">
                     <td className="font-medium">
@@ -564,9 +654,10 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
                         </Select>
                       ) : (
                         <button
-                          onClick={() => { if (isAdmin && !isSelf) { setEditingRole(m.id); setNewRole(m.role); } }}
-                          disabled={!isAdmin || isSelf}
-                          className={`inline-flex items-center gap-1.5 ${isAdmin && !isSelf ? "cursor-pointer hover:opacity-70" : "cursor-default"}`}
+                          onClick={() => { if (canChangeRole) { setEditingRole(m.id); setNewRole(m.role); } }}
+                          disabled={!canChangeRole}
+                          title={isLastAdmin ? "At least one admin is required at all times" : undefined}
+                          className={`inline-flex items-center gap-1.5 ${canChangeRole ? "cursor-pointer hover:opacity-70" : "cursor-default"}`}
                         >
                           <Icon className="h-3.5 w-3.5" />
                           <Tag tone={m.role === "admin" ? "danger" : m.role === "staff" ? "positive" : "steel"}>
@@ -577,26 +668,49 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
                     </td>
                     <td className="text-muted-foreground">{formatDate(m.created_at)}</td>
                     <td>
-                      {isAdmin && !isSelf ? (
+                      {isAdmin ? (
                         <div className="flex items-center gap-1">
                           <Button
                             variant="ghost"
                             size="icon"
                             className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                            onClick={() => { setResetTarget(m); setResetPassword(""); setShowResetPw(false); setActionError(null); }}
-                            aria-label={`Reset password for ${m.email}`}
+                            onClick={() => {
+                              setEditTarget(m);
+                              setEditName(m.full_name ?? "");
+                              setEditEmail(m.email ?? "");
+                              setEditRole(m.role);
+                              setActionError(null);
+                            }}
+                            aria-label={`Edit ${m.email}`}
+                            title="Edit member"
                           >
-                            <KeyRound className="h-4 w-4" />
+                            <Pencil className="h-4 w-4" />
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-muted-foreground hover:text-primary"
-                            onClick={() => setDeleteTarget(m)}
-                            aria-label={`Remove ${m.email}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
+                          {!isSelf ? (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                onClick={() => { setResetTarget(m); setResetPassword(""); setShowResetPw(false); setActionError(null); }}
+                                aria-label={`Reset password for ${m.email}`}
+                                title="Reset password"
+                              >
+                                <KeyRound className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                disabled={!canDelete}
+                                title={isLastAdmin ? "Cannot delete the only admin" : "Remove member"}
+                                className="h-7 w-7 text-muted-foreground hover:text-primary disabled:opacity-40"
+                                onClick={() => setDeleteTarget(m)}
+                                aria-label={`Remove ${m.email}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </>
+                          ) : null}
                         </div>
                       ) : null}
                     </td>
@@ -612,7 +726,7 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
         <div className="rounded-md border border-rule bg-sidebar-accent/20 px-4 py-3">
           <p className="text-sm text-muted-foreground">
             <ShieldCheck className="mr-1.5 inline h-4 w-4 align-text-bottom" />
-            Admins have full access to all areas. Staff can manage sales, inventory and customers. Family viewers can only see the dashboard and their own payouts.
+            Admins have full access to all areas (at least one admin must remain at all times). Staff can manage sales, inventory and customers. Family viewers can only see the dashboard and their own payouts.
           </p>
         </div>
       ) : null}
@@ -624,6 +738,48 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
           <Loader2 className="h-4 w-4 animate-spin" /> Working…
         </div>
       ) : null}
+
+      <Dialog open={Boolean(editTarget)} onOpenChange={(v) => { if (!v) setEditTarget(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit team member</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={submitEdit.submit} className="space-y-4">
+            <Field label="Full name">
+              <Input value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="Jane Doe" />
+            </Field>
+            <Field label="Email address">
+              <Input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} required placeholder="jane@example.com" />
+            </Field>
+            <Field
+              label="Role"
+              hint={
+                editTarget && (editTarget.id === me.data?.user?.id || (editTarget.role === "admin" && adminCount <= 1))
+                  ? "Role cannot be changed for your own account or the sole admin."
+                  : undefined
+              }
+            >
+              <Select
+                value={editRole}
+                onValueChange={setEditRole}
+                disabled={Boolean(editTarget && (editTarget.id === me.data?.user?.id || (editTarget.role === "admin" && adminCount <= 1)))}
+              >
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="admin">Admin — full access</SelectItem>
+                  <SelectItem value="staff">Staff — sales, inventory, customers</SelectItem>
+                  <SelectItem value="family_viewer">Family viewer — dashboard & payouts only</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <FormError message={submitEdit.error} />
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setEditTarget(null)}>Cancel</Button>
+              <AsyncButton busy={submitEdit.busy} onClick={submitEdit.submit}>Save changes</AsyncButton>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(v) => { if (!v) setDeleteTarget(null); }}>
         <AlertDialogContent>
@@ -652,7 +808,7 @@ function TeamMembers({ isAdmin }: { isAdmin: boolean }) {
           </DialogHeader>
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              Set a new password for this team member. They can use it to sign in immediately, and can change it later from their own account settings.
+              Set a new password for this team member. They will be prompted to change it on next login.
             </p>
             <Field label="New password" hint="At least 6 characters">
               <div className="relative">

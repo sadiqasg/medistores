@@ -1,5 +1,12 @@
 import { createClient } from "npm:@supabase/supabase-js@2.50.5";
 
+const VALID_ROLES = ["admin", "staff", "family_viewer"] as const;
+const DEFAULT_PASSWORDS: Record<string, string> = {
+  admin: "MStore123",
+  staff: "MStore456",
+  family_viewer: "MStore789",
+};
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
@@ -34,6 +41,29 @@ Deno.serve(async (req: Request) => {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
+    const getAdminIds = async () => {
+      const { data } = await adminClient
+        .from("user_roles")
+        .select("user_id")
+        .eq("role", "admin");
+      return new Set((data ?? []).map((r) => r.user_id));
+    };
+
+    const replaceUserRole = async (userId: string, role: string) => {
+      const { error: delErr } = await adminClient
+        .from("user_roles")
+        .delete()
+        .eq("user_id", userId);
+      if (delErr) return delErr.message;
+
+      const { error: insErr } = await adminClient
+        .from("user_roles")
+        .insert({ user_id: userId, role });
+      if (insErr) return insErr.message;
+
+      return null;
+    };
+
     const { data: callerRoles } = await adminClient
       .from("user_roles")
       .select("role")
@@ -64,7 +94,13 @@ Deno.serve(async (req: Request) => {
 
       const { error: updateErr } = await adminClient.auth.admin.updateUserById(
         callerData.user.id,
-        { password: new_password },
+        {
+          password: new_password,
+          user_metadata: {
+            ...(callerData.user.user_metadata ?? {}),
+            must_change_password: false,
+          },
+        },
       );
       if (updateErr) {
         return jsonError(500, updateErr.message);
@@ -90,9 +126,20 @@ Deno.serve(async (req: Request) => {
         return jsonError(400, "Use the password change option for your own account");
       }
 
+      const { data: targetData, error: targetErr } = await adminClient.auth.admin.getUserById(user_id);
+      if (targetErr || !targetData.user) {
+        return jsonError(404, "User not found");
+      }
+
       const { error: updateErr } = await adminClient.auth.admin.updateUserById(
         user_id,
-        { password: new_password },
+        {
+          password: new_password,
+          user_metadata: {
+            ...(targetData.user.user_metadata ?? {}),
+            must_change_password: true,
+          },
+        },
       );
       if (updateErr) {
         return jsonError(500, updateErr.message);
@@ -102,19 +149,30 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === "create") {
-      const { email, password, full_name, role } = body;
-      if (!email || !password || !role) {
-        return jsonError(400, "email, password, and role are required");
+      const email = typeof body.email === "string" ? body.email.trim() : "";
+      const rawPassword = typeof body.password === "string" ? body.password : "";
+      const full_name = typeof body.full_name === "string" ? body.full_name.trim() : "";
+      const role = body.role;
+
+      if (!email || !role) {
+        return jsonError(400, "email and role are required");
       }
-      if (!["admin", "staff", "family_viewer"].includes(role)) {
+      if (!VALID_ROLES.includes(role)) {
         return jsonError(400, "Invalid role");
+      }
+      const password = rawPassword.trim() || DEFAULT_PASSWORDS[role];
+      if (password.length < 6) {
+        return jsonError(400, "Password must be at least 6 characters");
       }
 
       const { data: newUser, error: createErr } = await adminClient.auth.admin.createUser({
         email,
         password,
         email_confirm: true,
-        user_metadata: { full_name: full_name || email },
+        user_metadata: {
+          full_name: full_name || email,
+          must_change_password: true,
+        },
       });
 
       if (createErr) {
@@ -123,23 +181,78 @@ Deno.serve(async (req: Request) => {
 
       const userId = newUser.user.id;
 
-      const { error: profileErr } = await adminClient
+      await adminClient
         .from("profiles")
-        .insert({ id: userId, full_name: full_name || null, email });
+        .upsert({ id: userId, full_name: full_name || null, email }, { onConflict: "id" });
 
-      if (profileErr) {
-        // non-fatal — profile may already exist via trigger
-      }
-
-      const { error: roleErr } = await adminClient
-        .from("user_roles")
-        .insert({ user_id: userId, role });
-
+      const roleErr = await replaceUserRole(userId, role);
       if (roleErr) {
-        return jsonError(500, `User created but role assignment failed: ${roleErr.message}`);
+        return jsonError(500, `User created but role assignment failed: ${roleErr}`);
       }
 
-      return jsonResponse(201, { id: userId, email, role, full_name });
+      return jsonResponse(201, {
+        id: userId,
+        email,
+        role,
+        full_name: full_name || null,
+        must_change_password: true,
+      });
+    }
+
+    if (action === "update") {
+      const { user_id, email, full_name, role } = body;
+      if (!user_id) {
+        return jsonError(400, "user_id is required");
+      }
+      if (role !== undefined && !VALID_ROLES.includes(role)) {
+        return jsonError(400, "Invalid role");
+      }
+
+      const { data: targetData, error: targetErr } = await adminClient.auth.admin.getUserById(user_id);
+      if (targetErr || !targetData.user) {
+        return jsonError(404, "User not found");
+      }
+
+      if (role !== undefined) {
+        if (user_id === callerData.user.id && role !== "admin") {
+          return jsonError(400, "You cannot change your own role");
+        }
+        const adminIds = await getAdminIds();
+        if (adminIds.has(user_id) && role !== "admin" && adminIds.size <= 1) {
+          return jsonError(400, "Cannot demote the only admin. At least one admin is required at all times.");
+        }
+      }
+
+      const targetUser = targetData.user;
+      const nextEmail = typeof email === "string" && email.trim() ? email.trim() : targetUser.email ?? "";
+      const nextName = typeof full_name === "string" ? full_name.trim() : "";
+
+      const authUpdate: Record<string, unknown> = {
+        user_metadata: {
+          ...(targetUser.user_metadata ?? {}),
+          full_name: nextName || nextEmail,
+        },
+      };
+      if (nextEmail && nextEmail !== targetUser.email) {
+        authUpdate.email = nextEmail;
+        authUpdate.email_confirm = true;
+      }
+
+      const { error: updateErr } = await adminClient.auth.admin.updateUserById(user_id, authUpdate);
+      if (updateErr) {
+        return jsonError(400, updateErr.message);
+      }
+
+      await adminClient
+        .from("profiles")
+        .upsert({ id: user_id, full_name: nextName || null, email: nextEmail }, { onConflict: "id" });
+
+      if (role !== undefined) {
+        const roleErr = await replaceUserRole(user_id, role);
+        if (roleErr) return jsonError(500, roleErr);
+      }
+
+      return jsonResponse(200, { id: user_id, email: nextEmail, full_name: nextName || null, role });
     }
 
     if (action === "update_role") {
@@ -147,28 +260,21 @@ Deno.serve(async (req: Request) => {
       if (!user_id || !role) {
         return jsonError(400, "user_id and role are required");
       }
-      if (!["admin", "staff", "family_viewer"].includes(role)) {
+      if (!VALID_ROLES.includes(role)) {
         return jsonError(400, "Invalid role");
       }
       if (user_id === callerData.user.id) {
         return jsonError(400, "You cannot change your own role");
       }
 
-      const { error: delErr } = await adminClient
-        .from("user_roles")
-        .delete()
-        .eq("user_id", user_id);
-
-      if (delErr) {
-        return jsonError(500, delErr.message);
+      const adminIds = await getAdminIds();
+      if (adminIds.has(user_id) && role !== "admin" && adminIds.size <= 1) {
+        return jsonError(400, "Cannot demote the only admin. At least one admin is required at all times.");
       }
 
-      const { error: insErr } = await adminClient
-        .from("user_roles")
-        .insert({ user_id, role });
-
-      if (insErr) {
-        return jsonError(500, insErr.message);
+      const roleErr = await replaceUserRole(user_id, role);
+      if (roleErr) {
+        return jsonError(500, roleErr);
       }
 
       return jsonResponse(200, { user_id, role });
@@ -183,6 +289,15 @@ Deno.serve(async (req: Request) => {
         return jsonError(400, "You cannot delete your own account");
       }
 
+      const adminIds = await getAdminIds();
+      if (adminIds.has(user_id) && adminIds.size <= 1) {
+        return jsonError(400, "Cannot delete the only admin. At least one admin is required at all times.");
+      }
+
+      for (const table of ["sales", "expenses", "inventory_transactions", "profit_distributions", "rebates"]) {
+        await adminClient.from(table).update({ created_by: null }).eq("created_by", user_id);
+      }
+
       await adminClient.from("user_roles").delete().eq("user_id", user_id);
       await adminClient.from("profiles").delete().eq("id", user_id);
 
@@ -195,7 +310,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === "list") {
-      const { data: users } = await adminClient.auth.admin.listUsers();
+      const { data: users } = await adminClient.auth.admin.listUsers({ perPage: 1000 });
       const { data: profiles } = await adminClient.from("profiles").select("*");
       const { data: roles } = await adminClient.from("user_roles").select("*");
 
@@ -211,6 +326,7 @@ Deno.serve(async (req: Request) => {
         full_name: profileMap.get(u.id)?.full_name ?? u.user_metadata?.full_name ?? "",
         role: roleMap.get(u.id) ?? "family_viewer",
         created_at: u.created_at,
+        must_change_password: Boolean(u.user_metadata?.must_change_password),
       }));
 
       return jsonResponse(200, { users: result });

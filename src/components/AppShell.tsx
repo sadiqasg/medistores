@@ -7,6 +7,7 @@ import { useMe, useSettings } from "@/hooks/useMe";
 import { useRouterState } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { clearPasswordPromptSkip } from "@/components/DefaultPasswordPrompt";
 
 type NavItem = { to: string; label: string };
 type NavGroup = { heading: string; items: NavItem[] };
@@ -33,12 +34,10 @@ const ADMIN_NAV: NavGroup[] = [
     ],
   },
   {
-    heading: "Family",
-    items: [{ to: "/family/ledger", label: "Family Ledger" }],
-  },
-  {
     heading: "System",
-    items: [{ to: "/settings", label: "Settings" }],
+    items: [
+      { to: "/family/ledger", label: "Family Ledger" },
+      { to: "/settings", label: "Settings" }],
   },
 ];
 
@@ -92,6 +91,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     me?.role === "admin" ? ADMIN_NAV : me?.role === "staff" ? STAFF_NAV : VIEWER_NAV;
 
   const signOut = async () => {
+    clearPasswordPromptSkip(me?.user.id);
     await queryClient.cancelQueries();
     queryClient.clear();
     await supabase.auth.signOut();

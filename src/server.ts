@@ -79,6 +79,11 @@ export default {
         return await handleHealthCheck(request.method);
       }
 
+      if (url.pathname === "/api/manage-users" && request.method === "POST") {
+        const { handleManageUsers } = await import("./lib/manage-users.server");
+        return await handleManageUsers(request);
+      }
+
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);

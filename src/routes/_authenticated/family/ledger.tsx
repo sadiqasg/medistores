@@ -335,14 +335,14 @@ function FamilyLedgerPage() {
       />
 
       {/* Inheritance transfer callout */}
-      <div className="flex items-start gap-3 border-l-2 border-accent bg-accent/[0.06] px-4 py-3">
+      {/* <div className="flex items-start gap-3 border-l-2 border-accent bg-accent/[0.06] px-4 py-3">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
         <p className="text-sm leading-relaxed text-muted-foreground">
           <span className="font-medium text-foreground">Note:</span> MUHAMMED and HAMZA willingly transferred 5% each
           from their base inheritance to SMALL MUMMY and BIG MUMMY respectively in recognition of their active roles
           managing the store.
         </p>
-      </div>
+      </div> */}
 
       {/* KPI cards */}
       <div className="grid gap-px bg-rule sm:grid-cols-2 xl:grid-cols-4">
